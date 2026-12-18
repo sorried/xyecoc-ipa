@@ -48,7 +48,8 @@ final class AccountStore: ObservableObject {
     /// Switch to another already-stored account.
     func setActive(_ email: String) async {
         guard email != activeEmail else { return }
-        keychain.setActiveEmail(email)
+        guard emails.contains(email), keychain.token(forEmail: email) != nil,
+              keychain.setActiveEmail(email) else { return }
         await MailDatabase.shared.activate(account: email)
         reload()
     }
@@ -67,6 +68,18 @@ final class AccountStore: ObservableObject {
         if activeEmail == nil {
             BadgeCounter.set(0)
         }
+    }
+
+    func logoutAllForPinReset() async -> Bool {
+        let stored = Set(emails + keychain.accounts() + [activeEmail, keychain.activeEmail()].compactMap { $0 })
+        guard keychain.clearAll() else { return false }
+        reload()
+        BadgeCounter.set(0)
+        for email in stored {
+            await MailDatabase.shared.deleteCache(forAccount: email)
+        }
+        reload()
+        return activeEmail == nil && emails.isEmpty
     }
 
     /// Log out of the currently active account.

@@ -540,6 +540,13 @@ struct ApiResponse: Decodable {
         secret         = try? c.decodeIfPresent(String.self, forKey: .secret) ?? nil
     }
 
+    // Mail endpoints may omit status on success. Transport failures use status 0.
+    var mailError: String? {
+        if let error { return error }
+        guard let status, status != 1 else { return nil }
+        return message ?? "Сервер отклонил запрос"
+    }
+
     func isSuccess() -> Bool { status == 1 }
 
     static func failure(_ message: String) -> ApiResponse {

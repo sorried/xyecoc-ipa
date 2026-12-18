@@ -58,7 +58,7 @@ final class MailRepository: @unchecked Sendable {
         )
         let response = await api.request(payload)
 
-        guard response.error == nil else { return response }
+        guard response.mailError == nil else { return response }
 
         if let mails = response.mails {
             // Stamp the folder onto each row (Room did `it.copy(folder = folder)`).
@@ -128,7 +128,7 @@ final class MailRepository: @unchecked Sendable {
             pageId: folder.map { "/\($0)/" }
         )
         let response = await api.request(payload)
-        if response.error == nil {
+        if response.mailError == nil {
             switch action {
             case "read": await db.setRead(mailId, true)
             case "delete": await db.delete(mailId)
@@ -158,7 +158,7 @@ final class MailRepository: @unchecked Sendable {
             pageId: folder.map { "/\($0)/" }
         )
         let response = await api.request(payload)
-        if response.error == nil { await db.setRead(mailId, read) }
+        if response.mailError == nil { await db.setRead(mailId, read) }
         return response
     }
 
@@ -176,7 +176,7 @@ final class MailRepository: @unchecked Sendable {
             pageId: folder.map { "/\($0)/" }
         )
         let response = await api.request(payload)
-        if response.error == nil { await db.delete(ids: mailIds) }
+        if response.mailError == nil { await db.delete(ids: mailIds) }
         return response
     }
 

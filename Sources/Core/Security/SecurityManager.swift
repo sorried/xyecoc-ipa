@@ -76,10 +76,7 @@ final class SecurityManager: ObservableObject {
     func verifyPin(_ pin: String) -> Bool {
         refreshLockout()
         guard !isInLockout else { return false }
-        guard let stored = getPinHash() else {
-            isLocked = false
-            return true
-        }
+        guard let stored = getPinHash() else { return false }
         let isValid: Bool
         if let parsed = Self.parseSaltedHash(stored) {
             isValid = Self.saltedPinHash(pin: pin, salt: parsed.salt, rounds: parsed.rounds) == parsed.hashHex
@@ -100,18 +97,13 @@ final class SecurityManager: ObservableObject {
         return isValid
     }
 
-    func removePin() {
-        deletePinHash()
+    @discardableResult
+    func removePin() -> Bool {
+        guard deletePinHash() else { return false }
         clearFailedAttempts()
         isLocked = false
         objectWillChange.send()
-    }
-
-    func emergencyReset() {
-        deletePinHash()
-        clearFailedAttempts()
-        isLocked = false
-        objectWillChange.send()
+        return true
     }
 
     // MARK: - PIN brute-force protection
@@ -260,8 +252,14 @@ final class SecurityManager: ObservableObject {
     }
 
     private func savePinHash(_ hash: String) -> Bool {
-        deletePinHash()
         let data = Data(hash.utf8)
+        let match: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: pinKeychainKey
+        ]
+        let changes = [kSecValueData as String: data]
+        let status = SecItemUpdate(match as CFDictionary, changes as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: pinKeychainKey,
@@ -288,12 +286,13 @@ final class SecurityManager: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
-    private func deletePinHash() {
+    private func deletePinHash() -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: pinKeychainKey
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 }
 

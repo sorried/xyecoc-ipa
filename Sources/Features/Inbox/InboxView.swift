@@ -13,14 +13,14 @@ import UIKit
 
 @MainActor
 final class InboxViewModel: ObservableObject {
-    @Published var mails: [MailItem] = []
+    @Published var mails: [MailItem] = [] { didSet { rebuildSections() } }
     @Published var folders: [Folder] = []
     @Published var tags: [Tag] = []
     @Published var currentFolder: String = "inbox"
     @Published var searchQuery: String = ""
     @Published var isRefreshing = false
-    @Published var filterUnreadOnly = false
-    @Published var filterAttachments = false
+    @Published var filterUnreadOnly = false { didSet { rebuildSections() } }
+    @Published var filterAttachments = false { didSet { rebuildSections() } }
 
     // Refresh throttle + toast
     @Published var refreshToast: String?
@@ -35,11 +35,8 @@ final class InboxViewModel: ObservableObject {
     @Published var searchScope: SearchScope = .all
 
     // Polling
-    @Published var unreadBadge: Int = 0
-    @Published var importantUnread: Int = 0
     /// false, когда сцена в фоне: тосты не видны — уведомляем локальным push.
     @Published var isAppActive = true
-    @Published var snoozedCount: Int = 0
     @Published var groupedSections: [MailSection] = []
     private var pollingTask: Task<Void, Never>?
 
@@ -104,12 +101,11 @@ final class InboxViewModel: ObservableObject {
                     let response = await repo.fetchMails(folder: currentFolder)
                     // Молчаливые ошибки здесь — главный источник «письма нет,
                     // пока не перелогинишься». Показываем причину на экране.
-                    if let err = response.error, isAppActive, !Task.isCancelled {
+                    if let err = response.mailError, isAppActive, !Task.isCancelled {
                         showToast("Не удалось обновить: \(err)")
                     }
                 }
                 await reload()
-                unreadBadge = await currentBadgeCount()
                 // Новые письма: считаем только входящие, чтобы собственные
                 // отправки и черновики не считались. В фоне — локальное
                 // уведомление, на экране — тост.
@@ -168,12 +164,8 @@ final class InboxViewModel: ObservableObject {
             }
             mails = applySearch(sortMails(visible))
         }
-        rebuildSections()
         folders = await db.folders()
         tags = await db.tags()
-        unreadBadge = await currentBadgeCount()
-        importantUnread = await db.unreadCount(folder: "important")
-        snoozedCount = await db.activeSnoozeCount()
     }
 
     /// Бейдж по настройке «badge_scope»: только входящие или все папки.
@@ -233,7 +225,7 @@ final class InboxViewModel: ObservableObject {
 
     var showGroupedSections: Bool {
         Prefs.groupByDate && !groupedSections.isEmpty && searchQuery.isEmpty
-            && currentFolder != snoozedFolderId && !filterUnreadOnly
+            && currentFolder != snoozedFolderId
     }
 
     private func senderEmail(of mail: MailItem) -> String {
@@ -315,7 +307,7 @@ final class InboxViewModel: ObservableObject {
         Task {
             let response = await repo.performMailAction(mailId: mail.id, action: "move-to-folder",
                                                         value: .string("trash"), folder: requestFolder(for: mail))
-            if let err = response.error { showToast("Не удалось: \(err)") }
+            if let err = response.mailError { showToast("Не удалось: \(err)") }
             await reload()
         }
     }
@@ -364,7 +356,7 @@ final class InboxViewModel: ObservableObject {
     func toggleStar(_ mail: MailItem) {
         Task {
             let response = await repo.performMailAction(mailId: mail.id, action: "important", folder: requestFolder(for: mail))
-            if let err = response.error { showToast("Не удалось: \(err)") }
+            if let err = response.mailError { showToast("Не удалось: \(err)") }
             await reload()
         }
     }
@@ -372,14 +364,15 @@ final class InboxViewModel: ObservableObject {
     func delete(_ mail: MailItem) {
         Task {
             let response = await repo.performMailAction(mailId: mail.id, action: "delete", folder: requestFolder(for: mail))
-            if let err = response.error { showToast("Не удалось удалить: \(err)") }
+            if let err = response.mailError { showToast("Не удалось удалить: \(err)") }
             await reload()
         }
     }
 
     func setRead(_ mail: MailItem, _ read: Bool) {
         Task {
-            _ = await repo.setReadStatus(mailId: mail.id, read: read, folder: requestFolder(for: mail))
+            let response = await repo.setReadStatus(mailId: mail.id, read: read, folder: requestFolder(for: mail))
+            if let error = response.mailError { showToast(error) }
             await reload()
         }
     }
@@ -388,7 +381,7 @@ final class InboxViewModel: ObservableObject {
         Task {
             let response = await repo.performMailAction(mailId: mail.id, action: "move-to-folder",
                                                         value: .string("spam"), folder: requestFolder(for: mail))
-            if let err = response.error { showToast("Не удалось: \(err)") }
+            if let err = response.mailError { showToast("Не удалось: \(err)") }
             await reload()
         }
     }
@@ -396,7 +389,7 @@ final class InboxViewModel: ObservableObject {
     func markAllRead() {
         Task {
             let resp = await repo.markAllRead()
-            guard resp.error == nil else {
+            guard resp.mailError == nil else {
                 showToast(resp.message ?? "Не удалось отметить письма")
                 return
             }
@@ -480,48 +473,45 @@ final class InboxViewModel: ObservableObject {
         withAnimation { mails.removeAll { ids.contains($0.id) } }
         exitSelection()
         Task {
-            _ = await repo.batchDeleteMails(mailIds: ids, folder: requestFolderForBatch)
+            let response = await repo.batchDeleteMails(mailIds: ids, folder: requestFolderForBatch)
             await reload()
-            showToast("Удалено: \(ids.count)")
+            showToast(response.mailError ?? "Удалено: \(ids.count)")
         }
     }
 
     func batchMarkRead(_ read: Bool) {
-        let ids = Array(selectedIds)
-        exitSelection()
-        Task {
-            // Параллельные RPC вместо последовательной очереди.
-            let repo = self.repo
-            let folder = requestFolderForBatch
-            await withTaskGroup(of: Void.self) { group in
-                for id in ids {
-                    group.addTask {
-                        _ = await repo.setReadStatus(mailId: id, read: read, folder: folder)
-                    }
-                }
-            }
-            await reload()
-            showToast(read ? "Прочитано: \(ids.count)" : "Не прочитано: \(ids.count)")
+        runBatch(label: read ? "Прочитано" : "Не прочитано") { [repo] id, folder in
+            await repo.setReadStatus(mailId: id, read: read, folder: folder)
         }
     }
 
     func batchMoveToTrash() {
-        let ids = Array(selectedIds)
-        withAnimation { mails.removeAll { ids.contains($0.id) } }
+        runBatch(label: "В корзине") { [repo] id, folder in
+            await repo.performMailAction(mailId: id, action: "move-to-folder",
+                                         value: .string("trash"), folder: folder)
+        }
+    }
+
+    private func runBatch(label: String, action: @escaping (Int64, String?) async -> ApiResponse) {
+        let ids = selectedIds
+        let folder = requestFolderForBatch
         exitSelection()
         Task {
-            let repo = self.repo
-            let folder = requestFolderForBatch
-            await withTaskGroup(of: Void.self) { group in
+            let failed = await withTaskGroup(of: Bool.self) { group in
                 for id in ids {
                     group.addTask {
-                        _ = await repo.performMailAction(mailId: id, action: "move-to-folder",
-                                                         value: .string("trash"), folder: folder)
+                        let response = await action(id, folder)
+                        return response.mailError != nil
                     }
                 }
+                var failures = 0
+                for await didFail in group {
+                    if didFail { failures += 1 }
+                }
+                return failures
             }
             await reload()
-            showToast("В корзине: \(ids.count)")
+            showToast(failed == 0 ? "\(label): \(ids.count)" : "Не удалось изменить \(failed) из \(ids.count) писем")
         }
     }
 }
@@ -568,7 +558,6 @@ struct InboxView: View {
 
     @State private var showCompose = false
     @State private var showAccounts = false
-    @State private var showSettings = false
     @State private var showStats = false
     @State private var showBatchDeleteAlert = false
     @State private var composeSeed: ComposeSeed?
@@ -582,9 +571,7 @@ struct InboxView: View {
         systemFolders.first(where: { $0.id == vm.currentFolder })?.title ?? vm.currentFolder
     }
 
-    private var activeInitial: String {
-        String(accounts.activeEmail?.first.map { String($0).uppercased() } ?? "?")
-    }
+    @AppStorage("app_theme") private var theme: AppTheme = .cyan
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -612,9 +599,14 @@ struct InboxView: View {
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background { MailBackdrop(intensity: 0.24) }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !vm.isSelecting { mailboxDock }
+            }
             .animation(.default, value: vm.displayedMails)
             .navigationTitle(vm.isSelecting ? "\(vm.selectedIds.count) выбрано" : folderTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(vm.isSelecting ? .inline : .large)
             .searchable(text: searchBinding, prompt: "Поиск в почте")
             .searchScopes($vm.searchScope) {
                 ForEach(SearchScope.allCases, id: \.self) { scope in
@@ -645,16 +637,21 @@ struct InboxView: View {
                     if vm.isSelecting { batchToolbar }
                 }
             }
-            .overlay { if vm.displayedMails.isEmpty && !vm.isSelecting { emptyState } }
-            .overlay(alignment: .bottomTrailing) {
-                if !vm.isSelecting { composeButton }
+            .overlay {
+                if vm.displayedMails.isEmpty && !vm.isSelecting {
+                    if vm.isRefreshing {
+                        ProgressView()
+                    } else {
+                        emptyState
+                    }
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if vm.isSelecting {
                         Button("Отмена") { vm.exitSelection() }
                     } else {
-                        folderMenu
+                        accountButton
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -665,7 +662,7 @@ struct InboxView: View {
                     }
                 }
                 if !vm.isSelecting {
-                    ToolbarItem(placement: .navigationBarTrailing) { accountButton }
+                    ToolbarItem(placement: .navigationBarTrailing) { folderMenu }
                 }
             }
             .task { await vm.startIfNeeded() }
@@ -707,9 +704,8 @@ struct InboxView: View {
             }
             .sheet(isPresented: $showAccounts) {
                 AccountSwitcherView(accounts: accounts)
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsView(accounts: accounts)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $showStats) {
                 MailStatsView()
@@ -725,10 +721,12 @@ struct InboxView: View {
             if let toast = vm.refreshToast {
                 Text(toast)
                     .font(.footnote.weight(.medium))
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .shadow(radius: 4)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .mailControlBar()
+                    .padding(.horizontal, 18)
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
                     .padding(.bottom, 80)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .animation(.easeInOut(duration: 0.25), value: toast)
@@ -738,7 +736,6 @@ struct InboxView: View {
 
     // MARK: - Row variants
 
-    @ViewBuilder
     /// Отступы строк по настройке «list_density».
     private var rowInsets: EdgeInsets {
         switch Prefs.listDensity {
@@ -756,6 +753,7 @@ struct InboxView: View {
             MailRowView(state: MailRowState(mail: mail))
         }
         .listRowInsets(rowInsets)
+        .listRowBackground(Color.clear)
         .contextMenu {
             if vm.currentFolder == snoozedFolderId {
                 Button {
@@ -962,6 +960,7 @@ struct InboxView: View {
             MailRowView(state: MailRowState(mail: mail))
         }
         .listRowInsets(rowInsets)
+        .listRowBackground(vm.selectedIds.contains(mail.id) ? theme.color.opacity(0.13) : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture { vm.toggleSelection(for: mail) }
     }
@@ -983,7 +982,9 @@ struct InboxView: View {
             }
         }
         .padding(.vertical, 6)
-        .background(.bar)
+        .mailControlBar()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 
     private func batchButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
@@ -1005,19 +1006,49 @@ struct InboxView: View {
         return ComposeSeed(to: recipient, subject: reSubject, body: "")
     }
 
-    private var composeButton: some View {
-        Button {
-            Haptics.light()
-            showCompose = true
-        } label: {
-            Image(systemName: "square.and.pencil")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 58, height: 58)
-                .background(Color.accentColor, in: Circle())
-                .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+    private var mailboxDock: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                shortcut("inbox", "Входящие", "tray")
+                shortcut("important", "Важные", "star")
+                shortcut(snoozedFolderId, "Отложенные", "clock")
+                shortcut("sent", "Отправленные", "paperplane")
+            }
+            .padding(5)
+            .mailControlBar()
+
+            Button {
+                Haptics.light()
+                showCompose = true
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .font(.title2.weight(.semibold))
+                    .frame(width: 30, height: 36)
+            }
+            .mailPrimaryButton()
+            .controlSize(.large)
+            .shadow(color: theme.color.opacity(0.24), radius: 12, y: 6)
+            .accessibilityLabel("Написать письмо")
         }
-        .padding(20)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+    }
+
+    private func shortcut(_ id: String, _ title: String, _ symbol: String) -> some View {
+        let active = vm.currentFolder == id
+        return Button {
+            Haptics.light()
+            vm.selectFolder(id)
+        } label: {
+            Image(systemName: active ? symbol + ".fill" : symbol)
+                .font(.system(size: 20, weight: .medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(active ? theme.color.opacity(0.23) : Color.clear, in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var accountButton: some View {
@@ -1025,76 +1056,72 @@ struct InboxView: View {
             Haptics.light()
             showAccounts = true
         } label: {
-            if let active = accounts.activeEmail, !active.isEmpty {
-                AvatarView(email: active, size: 30)
-            } else {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 30, height: 30)
+            HStack(spacing: 8) {
+                AvatarView(email: accounts.activeEmail ?? "", size: 30)
+                    .accessibilityHidden(true)
+                Text(accounts.activeEmail ?? "Почта")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 124, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.secondary)
             }
+            .foregroundStyle(.primary)
         }
+        .accessibilityHint("Сменить ящик или открыть настройки")
     }
 
     private var folderChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                chip("Входящие", active: vm.currentFolder == "inbox" && !vm.filterUnreadOnly,
-                     badge: vm.unreadBadge > 0 && vm.currentFolder != "inbox" ? vm.unreadBadge : nil) {
-                    Haptics.light()
-                    vm.filterUnreadOnly = false; vm.selectFolder("inbox")
+            HStack(spacing: 4) {
+                chip("Все", icon: "tray", active: !vm.filterUnreadOnly && !vm.filterAttachments) {
+                    vm.filterUnreadOnly = false
+                    vm.filterAttachments = false
                 }
-                chip("Непрочитанные", active: vm.filterUnreadOnly) {
-                    Haptics.light()
+                chip("Непрочитанные", icon: "envelope.badge", active: vm.filterUnreadOnly,
+                     count: vm.currentFolder == "inbox" ? vm.mails.filter { !$0.read }.count : nil) {
                     vm.filterUnreadOnly.toggle()
                 }
-                chip("Важные", active: vm.currentFolder == "important",
-                     badge: vm.importantUnread > 0 && vm.currentFolder != "important" ? vm.importantUnread : nil) {
-                    Haptics.light()
-                    vm.selectFolder("important")
-                }
-                chip("С вложениями", active: vm.filterAttachments) {
-                    Haptics.light()
+                chip("С файлами", icon: "paperclip", active: vm.filterAttachments) {
                     vm.filterAttachments.toggle()
                 }
-                chip("Отложенные", active: vm.currentFolder == snoozedFolderId,
-                     badge: vm.snoozedCount > 0 && vm.currentFolder != snoozedFolderId ? vm.snoozedCount : nil) {
-                    Haptics.light()
-                    vm.selectFolder(snoozedFolderId)
-                }
-                chip("Отправленные", active: vm.currentFolder == "sent") {
-                    Haptics.light()
-                    vm.selectFolder("sent")
-                }
-                chip("Корзина", active: vm.currentFolder == "trash") {
-                    Haptics.light()
-                    vm.selectFolder("trash")
-                }
             }
-            .padding(.horizontal, 16).padding(.vertical, 8)
+            .padding(5)
         }
-        .background(.bar)
+        .clipShape(Capsule())
+        .mailControlBar()
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
     }
 
-    private func chip(_ title: String, active: Bool, badge: Int? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if active { Image(systemName: "checkmark").font(.caption2) }
-                Text(title).font(.subheadline)
-                if let badge, badge > 0 {
-                    Text("\(badge)")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Color.accentColor)
-                        .foregroundStyle(.white)
-                        .clipShape(Capsule())
+    private func chip(_ title: String, icon: String, active: Bool, count: Int? = nil,
+                      action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.footnote.weight(.medium))
+                Text(title).font(.subheadline.weight(active ? .semibold : .regular))
+                if let count, count > 0 {
+                    Text(String(count))
+                        .font(.caption2.bold().monospacedDigit())
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(theme.color.opacity(0.20), in: Capsule())
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 7)
-            .background(active ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12))
-            .foregroundStyle(active ? Color.accentColor : Color.primary)
-            .clipShape(Capsule())
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .foregroundStyle(active ? Color(.systemBackground) : Color.primary)
+            .background(active ? Color.primary : Color.clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var folderMenu: some View {
@@ -1104,7 +1131,9 @@ struct InboxView: View {
                     Button {
                         Haptics.light()
                         vm.selectFolder(f.id)
-                    } label: { Label(f.title, systemImage: f.icon) }
+                    } label: {
+                        Label(f.title, systemImage: vm.currentFolder == f.id ? "checkmark" : f.icon)
+                    }
                 }
             }
             if !vm.folders.isEmpty {
@@ -1118,7 +1147,8 @@ struct InboxView: View {
                 }
             }
         } label: {
-            Image(systemName: "line.3.horizontal")
+            Image(systemName: "folder")
+                .accessibilityLabel("Папки")
         }
     }
 
@@ -1147,16 +1177,19 @@ struct InboxView: View {
                 Label("Только непрочитанные", systemImage: "envelope.badge")
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis")
+                .accessibilityLabel("Действия")
         }
     }
+
+    private var hasFilters: Bool { vm.filterUnreadOnly || vm.filterAttachments }
 
     private var emptyState: some View {
         EmptyStateView(
             icon: emptyIcon,
             title: emptyTitle,
             subtitle: emptySubtitle,
-            actionTitle: vm.searchQuery.isEmpty ? "Обновить" : nil,
+            actionTitle: vm.searchQuery.isEmpty && !hasFilters ? "Обновить" : nil,
             action: { Task { await vm.refresh() } })
     }
 
@@ -1168,7 +1201,9 @@ struct InboxView: View {
 
     private var emptyTitle: String {
         if !vm.searchQuery.isEmpty { return "Ничего не найдено" }
-        if vm.currentFolder == snoozedFolderId { return "Нет отложенных писем" }
+        if vm.filterAttachments && vm.filterUnreadOnly { return "Нет непрочитанных писем с файлами" }
+        if vm.filterAttachments { return "Нет писем с файлами" }
+        if vm.currentFolder == snoozedFolderId && !hasFilters { return "Нет отложенных писем" }
         if vm.filterUnreadOnly { return "Нет непрочитанных писем" }
         return "В этой папке пусто"
     }
@@ -1177,6 +1212,7 @@ struct InboxView: View {
         if !vm.searchQuery.isEmpty {
             return "Попробуйте изменить запрос или область поиска"
         }
+        if hasFilters { return nil }
         if vm.currentFolder == snoozedFolderId {
             return "Отложенные письма спрятаны из списков и вернутся в выбранное время"
         }
@@ -1196,27 +1232,31 @@ struct AccountSwitcherView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Почтовые ящики") {
+                Section {
                     ForEach(accounts.emails, id: \.self) { email in
                         HStack(spacing: 12) {
-                            AvatarView(email: email, size: 36)
+                            AvatarView(email: email, size: 44)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(email)
                                     .font(.subheadline)
                                     .fontWeight(email == accounts.activeEmail ? .bold : .regular)
                                 if email == accounts.activeEmail {
-                                    Text("Активен")
+                                    Text("Текущий ящик")
                                         .font(.caption2)
                                         .foregroundStyle(Color.accentColor)
                                 }
                             }
                             Spacer()
                             if email == accounts.activeEmail {
-                                Image(systemName: "checkmark")
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.title3)
                                     .foregroundStyle(Color.accentColor)
                             }
                         }
                         .contentShape(Rectangle())
+                        .padding(.vertical, 5)
+                        .accessibilityAddTraits(.isButton)
                         .onTapGesture {
                             Task {
                                 await accounts.setActive(email)
@@ -1238,16 +1278,10 @@ struct AccountSwitcherView: View {
                         Label("Добавить аккаунт", systemImage: "plus")
                     }
                 }
-
-                Section {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Label("Настройки приложения", systemImage: "gearshape")
-                    }
-                }
             }
-            .navigationTitle("Учетные записи")
+            .scrollContentBackground(.hidden)
+            .background { MailBackdrop() }
+            .navigationTitle("Почтовые ящики")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1260,6 +1294,7 @@ struct AccountSwitcherView: View {
                         showSettings = true
                     } label: {
                         Image(systemName: "gearshape")
+                            .accessibilityLabel("Настройки")
                     }
                 }
             }

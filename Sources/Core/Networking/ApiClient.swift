@@ -42,20 +42,6 @@ final class ApiClient {
 
     // MARK: - JSON-RPC
 
-    #if DEBUG
-    private static let sensitiveKeys = ["password", "password_old", "password_new", "password_repeat", "token", "secret", "code"]
-    private func redacted(_ s: String) -> String {
-        var out = s
-        for key in Self.sensitiveKeys {
-            out = out.replacingOccurrences(
-                of: "\"\(key)\"\\s*:\\s*\"[^\"]*\"",
-                with: "\"\(key)\":\"***\"",
-                options: .regularExpression)
-        }
-        return out
-    }
-    #endif
-
     /// POST {baseURL}/request with the given payload.
     /// If the server responds with an auth error and a valid token exists,
     /// one automatic refresh-token retry is attempted before returning failure.
@@ -107,6 +93,7 @@ final class ApiClient {
             return .failure("Invalid URL")
         }
 
+        let isLogin = payload.service == "account" && payload.action == "authorization"
         do {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
@@ -114,17 +101,17 @@ final class ApiClient {
                          forHTTPHeaderField: "Content-Type")
             req.httpBody = try encoder.encode(payload)
 
-            #if DEBUG
-            if let body = req.httpBody, let s = String(data: body, encoding: .utf8) {
-                print("[XyecocApi] → \(payload.service)/\(payload.action) \(redacted(s))")
+            let data: Data
+            let response: URLResponse
+            if isLogin {
+                (data, response) = try await LoginTransport.send(req)
+            } else {
+                (data, response) = try await session.data(for: req)
             }
-            #endif
-
-            let (data, response) = try await session.data(for: req)
             let http = response as? HTTPURLResponse
 
             #if DEBUG
-            print("[XyecocApi] ← \(http?.statusCode ?? -1) \(redacted(String(data: data, encoding: .utf8) ?? "<binary>"))")
+            print("[XyecocApi] \(payload.service)/\(payload.action) HTTP \(http?.statusCode ?? -1)")
             #endif
 
             if !data.isEmpty, let decoded = try? decoder.decode(ApiResponse.self, from: data) {
@@ -137,6 +124,8 @@ final class ApiClient {
             }
 
             return .failure("Пустой ответ сервера")
+        } catch let error as URLError where isLogin && error.code == .timedOut {
+            return .failure("Сервер входа api.xyecoc.com не ответил за две попытки. Попробуйте другую сеть или повторите позже. (−1001)")
         } catch {
             return .failure(error.localizedDescription)
         }
@@ -163,8 +152,7 @@ final class ApiClient {
         guard response.isSuccess(), let newToken = response.extractToken(), !newToken.isEmpty else {
             return nil
         }
-        KeychainManager.shared.updateActiveToken(newToken)
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "token_refreshed_at")
+        guard KeychainManager.shared.replaceActiveToken(expiredToken, with: newToken) else { return nil }
         return newToken
     }
 

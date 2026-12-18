@@ -19,22 +19,39 @@ final class ReaderViewModel: ObservableObject {
     private let settingsRepo = SettingsRepository()
     private let db = MailDatabase.shared
 
+    private var selectedMailId: Int64?
+    private var replyDrafts: [Int64: String] = [:]
+    private var loadID = UUID()
+
     func load(mailId: Int64) async {
+        let requestID = UUID()
+        loadID = requestID
+        if selectedMailId != mailId {
+            if let previous = selectedMailId {
+                replyDrafts[previous] = quickReplyText.isEmpty ? nil : quickReplyText
+            }
+            selectedMailId = mailId
+            quickReplyText = replyDrafts.removeValue(forKey: mailId) ?? ""
+            details = nil
+            otpCode = nil
+            html = ""
+        }
         isLoading = true
         loadFailed = false
         loadErrorMessage = nil
         folders = await db.folders()
         tags = await db.tags()
 
-        // Show cached HTML instantly while we fetch fresh data.
-        if let cached = await db.cachedHtml(mailId: mailId) {
-            html = cached
-        }
+        let cached = await db.cachedHtml(mailId: mailId)
+        guard loadID == requestID else { return }
+        html = cached ?? ""
 
         let response = await repo.fetchMailDetails(mailId: mailId)
+        guard loadID == requestID else { return }
         if let d = response.mailDetails() {
             details = d
             let body = await repo.fetchMailBodyHtml(mailId: mailId)
+            guard loadID == requestID else { return }
             if !body.isEmpty {
                 html = body
                 await db.cacheHtml(mailId: mailId, html: body)
@@ -48,6 +65,7 @@ final class ReaderViewModel: ObservableObject {
             loadFailed = true
             loadErrorMessage = response.message
         }
+        guard loadID == requestID else { return }
         otpCode = OTPDetector.extractCode(from: html)
         isLoading = false
     }
@@ -99,20 +117,24 @@ final class ReaderViewModel: ObservableObject {
         }
     }
 
-    func deleteCurrent() async {
-        guard let id = details?.id else { return }
+    func deleteCurrent() async -> Bool {
+        guard let id = details?.id else { return false }
         let folder = await db.mail(id: id)?.folder
-        _ = await repo.performMailAction(mailId: id, action: "delete", folder: folder)
+        let response = await repo.performMailAction(mailId: id, action: "delete", folder: folder)
+        errorMessage = response.mailError
+        return response.mailError == nil
     }
 
     func markImportant() async {
         guard let id = details?.id else { return }
-        _ = await repo.performMailAction(mailId: id, action: "important")
+        let response = await repo.performMailAction(mailId: id, action: "important")
+        errorMessage = response.mailError
     }
 
     func move(toFolder folder: Folder) async {
         guard let id = details?.id else { return }
-        _ = await repo.performMailAction(mailId: id, action: "move-to-folder", value: .string(folder.name))
+        let response = await repo.performMailAction(mailId: id, action: "move-to-folder", value: .string(folder.name))
+        errorMessage = response.mailError
     }
 
     /// Локальное откладывание открытого письма.

@@ -208,8 +208,10 @@ struct SettingsView: View {
                 communitySection
                 appAndDestructiveSection
             }
+            .scrollContentBackground(.hidden)
+            .background { MailBackdrop() }
             .navigationTitle("Настройки")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Готово") {
@@ -249,19 +251,21 @@ struct SettingsView: View {
     }
 
     private var accountSection: some View {
-        Section("Аккаунт") {
+        Section {
             HStack(spacing: 14) {
-                AvatarView(email: vm.email, displayName: vm.email, size: 48)
+                AvatarView(email: vm.email, size: 56)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(vm.email.isEmpty ? "Загрузка..." : vm.email)
                         .font(.subheadline.bold())
-                    Text("Основной адрес")
-                        .font(.caption2)
+                    Text("Текущий ящик")
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 10)
+            .listRowBackground(Rectangle().fill(.regularMaterial))
 
             Button {
                 showPasswordSheet = true
@@ -273,10 +277,13 @@ struct SettingsView: View {
                 show2FASheet = true
             } label: {
                 HStack {
-                    Label("Двухфакторная аутентификация (2FA)", systemImage: "lock.shield")
+                    Label("Двухфакторная защита", systemImage: "lock.shield")
                     Spacer()
                     Text(vm.is2FAEnabled ? "Вкл" : "Выкл")
-                        .font(.footnote)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(vm.is2FAEnabled ? Color.green.opacity(0.12) : Color.secondary.opacity(0.12), in: Capsule())
                         .foregroundStyle(vm.is2FAEnabled ? .green : .secondary)
                 }
             }
@@ -297,18 +304,45 @@ struct SettingsView: View {
     }
 
     private var appearanceAndLangSection: some View {
-        Section("Внешний вид и локализация") {
-            Picker("Цвет темы", selection: $selectedTheme) {
-                ForEach(AppTheme.allCases) { theme in
-                    HStack {
-                        Circle().fill(theme.color).frame(width: 14, height: 14)
-                        Text(theme.title)
+        Section("Оформление") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Цвет темы")
+                    Spacer()
+                    Text(selectedTheme.title)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 5), spacing: 4) {
+                    ForEach(AppTheme.allCases) { theme in
+                        Button {
+                            Haptics.light()
+                            selectedTheme = theme
+                        } label: {
+                            Circle()
+                                .fill(theme.color.gradient)
+                                .frame(width: 32, height: 32)
+                                .overlay {
+                                    if selectedTheme == theme {
+                                        Circle().strokeBorder(theme.color, lineWidth: 2).padding(-5)
+                                        Image(systemName: "checkmark")
+                                            .font(.footnote.bold())
+                                            .foregroundStyle(.white)
+                                            .shadow(radius: 2)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.title)
+                        .accessibilityAddTraits(selectedTheme == theme ? .isSelected : [])
                     }
-                    .tag(theme)
                 }
             }
+            .padding(.vertical, 8)
 
-            Picker("Оформление", selection: $appearance) {
+            Picker("Режим", selection: $appearance) {
                 ForEach(AppAppearance.allCases) { a in
                     Text(a.title).tag(a)
                 }
@@ -640,8 +674,12 @@ struct SettingsView: View {
                             confirmPin = filtered
                             if confirmPin.count == 4 {
                                 if newPin == confirmPin {
-                                    _ = security.setPin(newPin)
-                                    showSetPinSheet = false
+                                    if security.setPin(newPin) {
+                                        showSetPinSheet = false
+                                    } else {
+                                        pinError = "Не удалось сохранить PIN-код"
+                                        confirmPin = ""
+                                    }
                                 } else {
                                     pinError = "Коды не совпадают"
                                     confirmPin = ""

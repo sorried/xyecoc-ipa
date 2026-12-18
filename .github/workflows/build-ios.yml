@@ -15,7 +15,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       # v5 runs on Node 24 (removes the Node 20 deprecation warning).
       - name: Checkout
@@ -24,7 +24,12 @@ jobs:
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '26.3'
+
+      - name: Check sign-in and mail responses
+        run: |
+          swiftc Sources/Core/Networking/LoginTransport.swift Sources/Core/Security/MailContentPolicy.swift Sources/Core/Models.swift Sources/Core/Repository/AuthRepository.swift Tests/AuthFlow.swift -o "$RUNNER_TEMP/auth-tests"
+          "$RUNNER_TEMP/auth-tests"
 
       - name: Untap unused third-party taps (silence tap-trust warning)
         run: |

@@ -34,8 +34,14 @@ final class KeychainManager {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(base as CFDictionary)
-        guard let value = value, let data = value.data(using: .utf8) else { return true }
+        guard let value else {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let data = Data(value.utf8)
+        let changes = [kSecValueData as String: data]
+        let status = SecItemUpdate(base as CFDictionary, changes as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
         var attributes = base
         attributes[kSecValueData as String] = data
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
@@ -66,16 +72,18 @@ final class KeychainManager {
         return list
     }
 
-    private func saveIndex(_ emails: [String]) {
+    @discardableResult
+    private func saveIndex(_ emails: [String]) -> Bool {
         guard let data = try? JSONEncoder().encode(emails),
-              let json = String(data: data, encoding: .utf8) else { return }
-        set(json, account: indexKey)
+              let json = String(data: data, encoding: .utf8) else { return false }
+        return set(json, account: indexKey)
     }
 
     // MARK: - Active account
 
     func activeEmail() -> String? { get(account: activeKey) }
-    func setActiveEmail(_ email: String?) { set(email, account: activeKey) }
+    @discardableResult
+    func setActiveEmail(_ email: String?) -> Bool { set(email, account: activeKey) }
 
     // MARK: - Tokens
 
@@ -87,25 +95,33 @@ final class KeychainManager {
     }
 
     /// Add a new account or update an existing one's token.
-    /// Returns `false` only when adding a *new* account would exceed the limit.
     @discardableResult
     func upsertAccount(email: String, token: String) -> Bool {
-        var list = accounts()
-        if !list.contains(email) {
-            guard list.count < Self.maxAccounts else { return false }
-            list.append(email)
-            saveIndex(list)
+        let list = accounts()
+        let key = tokenKey(email)
+        if list.contains(email) { return set(token, account: key) }
+        guard list.count < Self.maxAccounts, set(token, account: key) else { return false }
+        guard saveIndex(list + [email]) else {
+            set(nil, account: key)
+            return false
         }
-        set(token, account: tokenKey(email))
         return true
     }
 
-    /// Refresh the token of the currently active account (used by refresh-token).
-    func updateActiveToken(_ token: String) {
-        guard let email = activeEmail() else { return }
-        set(token, account: tokenKey(email))
-        // Отметка времени свежего токена для проактивного продления сессии.
+    /// Never redirect a delayed refresh to another mailbox or recreate a deleted token.
+    func replaceActiveToken(_ expiredToken: String, with token: String) -> Bool {
+        guard !expiredToken.isEmpty, !token.isEmpty, let email = activeEmail(),
+              self.token(forEmail: email) == expiredToken else { return false }
+        let match: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: tokenKey(email)
+        ]
+        let changes = [kSecValueData as String: Data(token.utf8)]
+        guard SecItemUpdate(match as CFDictionary, changes as CFDictionary) == errSecSuccess,
+              activeEmail() == email else { return false }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "token_refreshed_at")
+        return true
     }
 
     func removeAccount(email: String) {
@@ -118,10 +134,14 @@ final class KeychainManager {
         }
     }
 
-    func clearAll() {
-        for email in accounts() { set(nil, account: tokenKey(email)) }
-        set(nil, account: indexKey)
-        set(nil, account: activeKey)
+    func clearAll() -> Bool {
+        // Delete the whole mailbox service, including tokens absent from the index.
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     // MARK: - Convenience (active account) — keeps existing call sites working

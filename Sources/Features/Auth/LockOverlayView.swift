@@ -2,7 +2,9 @@ import SwiftUI
 
 struct LockOverlayView: View {
     @ObservedObject var security = SecurityManager.shared
-    var onEmergencyReset: () async -> Void
+    var onEmergencyReset: () async -> Bool
+    @State private var resetting = false
+    @State private var resetFailed = false
 
     @State private var enteredPin: String = ""
     @State private var shakeOffset: CGFloat = 0
@@ -16,92 +18,15 @@ struct LockOverlayView: View {
 
     var body: some View {
         ZStack {
-            Color(.systemBackground)
-                .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                Spacer(minLength: 20)
-
-                VStack(spacing: 12) {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 60))
-                        .foregroundStyle(Color.accentColor)
-
-                    Text("Введите PIN-код")
-                        .font(.title2.bold())
-
-                    Text(security.isInLockout
-                         ? "Слишком много попыток. Повтор через \(security.lockoutRemaining) с"
-                         : "Для доступа к почте")
-                        .font(.footnote)
-                        .foregroundStyle(security.isInLockout ? .red : .secondary)
+            MailBackdrop(intensity: 0.36)
+            GeometryReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    keypad
+                        .frame(maxWidth: .infinity, minHeight: proxy.size.height)
                 }
-
-                Spacer(minLength: 20)
-
-                // PIN indicator dots
-                HStack(spacing: 18) {
-                    ForEach(0..<4, id: \.self) { index in
-                        Circle()
-                            .fill(index < enteredPin.count ? Color.accentColor : Color.secondary.opacity(0.25))
-                            .frame(width: 16, height: 16)
-                            .scaleEffect(index < enteredPin.count ? 1.15 : 1.0)
-                            .animation(.spring(response: 0.2, dampingFraction: 0.6), value: enteredPin.count)
-                    }
-                }
-                .padding(.vertical, 12)
-                .offset(x: shakeOffset)
-
-                Spacer(minLength: 24)
-
-                // Keypad grid
-                VStack(spacing: 16) {
-                    LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(1...9, id: \.self) { digit in
-                            KeypadButton(title: "\(digit)", systemImage: nil) {
-                                handleDigit("\(digit)")
-                            }
-                        }
-
-                        // Bottom row
-                        if security.isBiometricsAvailable {
-                            KeypadButton(title: nil, systemImage: security.biometricIconName) {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                Task {
-                                    _ = await security.authenticateWithBiometrics()
-                                }
-                            }
-                        } else {
-                            Color.clear
-                                .frame(width: 76, height: 76)
-                        }
-
-                        KeypadButton(title: "0", systemImage: nil) {
-                            handleDigit("0")
-                        }
-
-                        KeypadButton(title: nil, systemImage: "delete.left.fill") {
-                            handleBackspace()
-                        }
-                    }
-                }
-                .opacity(security.isInLockout ? 0.35 : 1)
-                .disabled(security.isInLockout)
-                .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-                    security.refreshLockout()
-                }
-
-                Spacer(minLength: 28)
-
-                Button("Сбросить PIN через перелогин") {
-                    showResetAlert = true
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 20)
             }
-            .padding(.horizontal, 24)
         }
+        .disabled(resetting)
         .task {
             security.refreshLockout()
             if security.isBiometricsAvailable && !security.isInLockout {
@@ -111,14 +36,106 @@ struct LockOverlayView: View {
         .alert("Сброс PIN-кода", isPresented: $showResetAlert) {
             Button("Отмена", role: .cancel) { }
             Button("Сбросить и выйти", role: .destructive) {
-                security.emergencyReset()
+                resetting = true
                 Task {
-                    await onEmergencyReset()
+                    let signedOut = await onEmergencyReset()
+                    resetFailed = !signedOut || !security.removePin()
+                    resetting = false
                 }
             }
         } message: {
-            Text("PIN-код будет удален. Потребуется повторно войти в почтовый аккаунт.")
+            Text("Вы выйдете из всех ящиков на этом устройстве. Локальный кэш будет очищен. Для каждого ящика потребуется войти заново.")
         }
+        .alert("Не удалось сбросить PIN-код", isPresented: $resetFailed) {
+            Button("Закрыть", role: .cancel) {}
+        } message: {
+            Text("Блокировка осталась включённой. Попробуйте ещё раз.")
+        }
+    }
+
+    private var keypad: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 20)
+
+            VStack(spacing: 12) {
+                MailEmblem(symbol: "lock.shield.fill", size: 68)
+
+                Text("Введите PIN-код")
+                    .font(.title2.bold())
+
+                Text(security.isInLockout
+                     ? "Слишком много попыток. Повтор через \(security.lockoutRemaining) с"
+                     : "Для доступа к почте")
+                    .font(.footnote)
+                    .foregroundStyle(security.isInLockout ? .red : .secondary)
+            }
+
+            Spacer(minLength: 20)
+
+            // PIN indicator dots
+            HStack(spacing: 18) {
+                ForEach(0..<4, id: \.self) { index in
+                    Circle()
+                        .fill(index < enteredPin.count ? Color.accentColor : Color.secondary.opacity(0.25))
+                        .frame(width: 16, height: 16)
+                        .scaleEffect(index < enteredPin.count ? 1.15 : 1.0)
+                        .animation(.spring(response: 0.2, dampingFraction: 0.6), value: enteredPin.count)
+                }
+            }
+            .padding(.vertical, 12)
+            .offset(x: shakeOffset)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Введено цифр: \(enteredPin.count) из 4")
+
+            Spacer(minLength: 24)
+
+            // Keypad grid
+            VStack(spacing: 16) {
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(1...9, id: \.self) { digit in
+                        KeypadButton(title: "\(digit)", systemImage: nil) {
+                            handleDigit("\(digit)")
+                        }
+                    }
+
+                    // Bottom row
+                    if security.isBiometricsAvailable {
+                        KeypadButton(title: nil, systemImage: security.biometricIconName) {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            Task {
+                                _ = await security.authenticateWithBiometrics()
+                            }
+                        }
+                    } else {
+                        Color.clear
+                            .frame(width: 76, height: 76)
+                    }
+
+                    KeypadButton(title: "0", systemImage: nil) {
+                        handleDigit("0")
+                    }
+
+                    KeypadButton(title: nil, systemImage: "delete.left.fill") {
+                        handleBackspace()
+                    }
+                }
+            }
+            .opacity(security.isInLockout ? 0.35 : 1)
+            .disabled(security.isInLockout)
+            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+                security.refreshLockout()
+            }
+
+            Spacer(minLength: 28)
+
+            Button("Забыли PIN-код?") {
+                showResetAlert = true
+            }
+            .font(.subheadline.weight(.medium))
+            .frame(minHeight: 44)
+            .padding(.bottom, 20)
+        }
+        .padding(.horizontal, 16)
     }
 
     private func handleDigit(_ digit: String) {
@@ -163,7 +180,8 @@ private struct KeypadButton: View {
         Button(action: action) {
             ZStack {
                 Circle()
-                    .fill(Color(.secondarySystemBackground))
+                    .fill(.regularMaterial)
+                    .overlay { Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1) }
                     .frame(width: 76, height: 76)
 
                 if let title = title {

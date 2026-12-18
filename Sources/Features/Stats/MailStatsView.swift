@@ -128,11 +128,12 @@ struct MailStatsView: View {
                         sendersSection
                     }
                     .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .background { MailBackdrop(intensity: 0.26) }
             .navigationTitle("Статистика")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Готово") { dismiss() }
@@ -152,9 +153,8 @@ struct MailStatsView: View {
                 statCard(icon: "star.fill", label: "Важных", value: vm.important)
                 statCard(icon: "paperclip", label: "С вложениями", value: vm.withAttachments)
             }
-            .padding(.vertical, 4)
-        } header: {
-            Text("Обзор")
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
         } footer: {
             Text("Данные собраны из локального кэша текущего аккаунта.")
         }
@@ -238,7 +238,7 @@ struct MailStatsView: View {
                 .font(.title3)
                 .foregroundStyle(Color.accentColor)
             Text("\(value)")
-                .font(.title2.monospacedDigit().bold())
+                .font(.title.monospacedDigit().bold())
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -246,22 +246,11 @@ struct MailStatsView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
-        .background(Color.accentColor.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .mailPanel(radius: 22)
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "chart.bar.xaxis")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 56, height: 56)
-                .foregroundStyle(.secondary)
-            Text("Статистика появится после синхронизации писем")
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyStateView(icon: "chart.bar.xaxis", title: "Пока нет данных",
+                       subtitle: "Статистика появится после синхронизации писем")
     }
 }

@@ -111,7 +111,9 @@ struct ComposeView: View {
 
     private let senderEmail = KeychainManager.shared.getEmail() ?? ""
     @State private var selectedSender: String
-    private let bottomMarkerID = "bottomID"
+    private enum Field { case recipient, subject, body }
+    @FocusState private var focus: Field?
+    @State private var showFormatting = false
 
     private var hasContent: Bool {
         !to.isEmpty || !subject.isEmpty || !bodyText.isEmpty || !attachments.isEmpty
@@ -134,35 +136,46 @@ struct ComposeView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if !vm.aliases.isEmpty { senderPicker }
-                        field(title: "Кому", systemImage: "at", text: $to,
-                              placeholder: "email@example.com (через запятую)")
-                        field(title: "Тема", systemImage: "text.alignleft", text: $subject,
-                              placeholder: "Тема письма")
-                        formattingBar
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        senderPicker
+                        Divider()
+                        HStack(spacing: 12) {
+                            fieldLabel("Кому")
+                            TextField("Адреса через запятую", text: $to)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .focused($focus, equals: .recipient)
+                                .submitLabel(.next)
+                                .onSubmit { focus = .subject }
+                        }
+                        .frame(minHeight: 54)
+                        Divider()
+                        TextField("Тема письма", text: $subject)
+                            .font(.title3.weight(.semibold))
+                            .focused($focus, equals: .subject)
+                            .submitLabel(.next)
+                            .onSubmit { focus = .body }
+                            .frame(minHeight: 60)
                         bodyEditor
-                        if !vm.signature.isEmpty && (replyMode ? vm.signatureForReply : vm.signatureForNew) { signaturePreview }
-                        attachmentButtons
-                        if !attachments.isEmpty { attachmentList }
-
-                        // невидимый маркер для автоскролла вниз при вводе
-                        Color.clear
-                            .frame(height: 1)
-                            .id(bottomMarkerID)
+                        if !vm.signature.isEmpty && (replyMode ? vm.signatureForReply : vm.signatureForNew) {
+                            signaturePreview
+                        }
                     }
-                    .padding(16)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 6)
+                    .mailPanel(radius: 26)
+                    if !attachments.isEmpty { attachmentList }
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: bodyText) { _ in
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(bottomMarkerID, anchor: .bottom)
-                    }
-                }
+                .padding(14)
             }
-            .background(Color(.systemGroupedBackground))
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                if !undoActive { editingTools }
+            }
+            .background { MailBackdrop(intensity: 0.26) }
             .navigationTitle(replyMode ? "Ответ на письмо" : "Новое письмо")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
@@ -190,7 +203,7 @@ struct ComposeView: View {
         .alert("Сохранить черновик?", isPresented: $showDraftAlert) {
             Button("Сохранить") { Task { await saveDraft() } }
             Button("Удалить", role: .destructive) { dismiss() }
-            Button("Отмена", role: .cancel) { }
+            Button("Отмена", role: .cancel) { startAutoSave() }
         } message: {
             Text("У вас есть несохранённые изменения.")
         }
@@ -263,6 +276,7 @@ struct ComposeView: View {
             Button {
                 Task { await saveDraft() }
             } label: { Image(systemName: "tray.and.arrow.down") }
+            .accessibilityLabel("Сохранить черновик")
             .disabled(vm.isSending || (to.isEmpty && subject.isEmpty && bodyText.isEmpty))
         }
         ToolbarItem(placement: .navigationBarTrailing) {
@@ -272,12 +286,20 @@ struct ComposeView: View {
                 Button {
                     Task { await sendMessage() }
                 } label: { Image(systemName: "paperplane.fill") }
-                .disabled(to.isEmpty)
+                .accessibilityLabel("Отправить")
+                .disabled(to.isEmpty || undoActive)
             }
         }
     }
 
     // MARK: - Sections
+
+    private func fieldLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .frame(minWidth: 48, alignment: .leading)
+    }
 
     private var senderPicker: some View {
         Menu {
@@ -286,33 +308,60 @@ struct ComposeView: View {
                 Button(alias.email) { selectedSender = alias.email }
             }
         } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("От:").font(.caption).foregroundStyle(.secondary)
-                    Text(selectedSender.isEmpty ? senderEmail : selectedSender)
-                        .font(.subheadline).fontWeight(.semibold)
+            HStack(spacing: 12) {
+                fieldLabel("От")
+                Text(selectedSender.isEmpty ? senderEmail : selectedSender)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                if !vm.aliases.isEmpty {
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
                 }
-                Spacer()
-                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
             }
-            .padding(14)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .frame(minHeight: 54)
         }
         .buttonStyle(.plain)
+        .disabled(vm.aliases.isEmpty)
     }
 
-    private func field(title: String, systemImage: String,
-                       text: Binding<String>, placeholder: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: systemImage).foregroundStyle(.secondary).frame(width: 20)
-            TextField(placeholder, text: text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+    private var editingTools: some View {
+        VStack(spacing: 4) {
+            if showFormatting {
+                formattingBar
+                Divider()
+            }
+            HStack(spacing: 4) {
+                Button { showFormatting.toggle() } label: {
+                    Image(systemName: "textformat")
+                        .frame(width: 44, height: 44)
+                        .background(showFormatting ? Color.primary.opacity(0.10) : .clear, in: Circle())
+                }
+                .accessibilityLabel("Форматирование")
+                .accessibilityAddTraits(showFormatting ? .isSelected : [])
+                PhotosPicker(selection: $photoItems, matching: .images) {
+                    Image(systemName: "photo").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Добавить фото")
+                Button { showFileImporter = true } label: {
+                    Image(systemName: "paperclip").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Прикрепить файл")
+                Spacer()
+                if focus != nil {
+                    Button { focus = nil } label: {
+                        Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Скрыть клавиатуру")
+                }
+            }
+            .font(.body.weight(.medium))
+            .buttonStyle(.plain)
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(6)
+        .mailControlBar()
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
     private var formattingBar: some View {
@@ -324,9 +373,7 @@ struct ComposeView: View {
             iconFormatButton("text.quote") { bodyText += "<br><blockquote>Цитата</blockquote>" }
             Spacer()
         }
-        .padding(6)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+
     }
 
     private func formatButton(_ label: String, weight: Font.Weight = .regular,
@@ -337,14 +384,14 @@ struct ComposeView: View {
                 .font(.system(size: 16, weight: weight))
                 .italic(italic)
                 .underline(underline)
-                .frame(width: 34, height: 30)
+                .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
     }
 
     private func iconFormatButton(_ systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage).frame(width: 34, height: 30)
+            Image(systemName: systemImage).frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
     }
@@ -352,22 +399,24 @@ struct ComposeView: View {
     private var bodyEditor: some View {
         ZStack(alignment: .topLeading) {
             if bodyText.isEmpty {
-                Text("Напишите ваше сообщение…")
+                Text("Текст письма")
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 5).padding(.vertical, 10)
             }
             TextEditor(text: $bodyText)
-                .frame(minHeight: 220)
+                .focused($focus, equals: .body)
+                .font(.body)
+                .lineSpacing(4)
+                .frame(height: 300)
                 .scrollContentBackground(.hidden)
         }
-        .padding(8)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, -4)
+        .padding(.bottom, 14)
     }
 
     private var signaturePreview: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Подпись профиля (добавится автоматически):")
+            Text("Подпись")
                 .font(.caption2).foregroundStyle(.secondary)
             Text(vm.signature
                 .replacingOccurrences(of: "<p>", with: "")
@@ -375,33 +424,8 @@ struct ComposeView: View {
                 .replacingOccurrences(of: "<br>", with: " "))
                 .font(.caption)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground).opacity(0.6))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var attachmentButtons: some View {
-        HStack(spacing: 10) {
-            PhotosPicker(selection: $photoItems, matching: .images) {
-                Label("Фото", systemImage: "photo")
-                    .font(.subheadline)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Color.accentColor.opacity(0.15))
-                    .clipShape(Capsule())
-            }
-            Button {
-                showFileImporter = true
-            } label: {
-                Label("Файл", systemImage: "paperclip")
-                    .font(.subheadline)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Color.accentColor.opacity(0.15))
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            Spacer()
-        }
+        .foregroundStyle(.secondary)
+        .padding(.bottom, 14)
     }
 
     private var attachmentList: some View {
@@ -421,8 +445,7 @@ struct ComposeView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(10)
-                .background(Color(.secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .mailPanel()
             }
         }
     }

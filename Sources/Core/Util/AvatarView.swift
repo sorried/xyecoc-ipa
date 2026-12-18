@@ -17,10 +17,19 @@ struct AvatarView: View {
             Circle()
                 .fill(deterministicGradient(for: email.isEmpty ? displayName : email))
                 .frame(width: size, height: size)
+                .overlay {
+                    Circle().strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.52), .clear, .black.opacity(0.10)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1
+                    )
+                }
 
             Text(extractInitials())
-                .font(.system(size: size * 0.4, weight: .bold, design: .rounded))
+                .font(.system(size: size * 0.36, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
         }
         .frame(width: size, height: size)
     }
@@ -75,38 +84,14 @@ struct AvatarView: View {
 
     private func deterministicGradient(for input: String) -> LinearGradient {
         let normalized = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty else {
-            return LinearGradient(
-                colors: [Color(hue: 0.55, saturation: 0.45, brightness: 0.70),
-                         Color(hue: 0.60, saturation: 0.50, brightness: 0.60)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-
         let digest = SHA256.hash(data: Data(normalized.utf8))
-        let bytes = Array(digest)
-
-        let byte0 = bytes.indices.contains(0) ? bytes[0] : 100
-        let byte1 = bytes.indices.contains(1) ? bytes[1] : 150
-        let byte2 = bytes.indices.contains(2) ? bytes[2] : 200
-        let byte3 = bytes.indices.contains(3) ? bytes[3] : 250
-
-        let hueStart = Double(byte0) / 255.0
-        let hueEnd = Double(byte1) / 255.0
-
-        let saturationStart = 0.50 + (Double(byte2 % 25) / 100.0)
-        let saturationEnd = 0.55 + (Double(byte3 % 25) / 100.0)
-
-        let brightness: Double = 0.65
-
-        let startColor = Color(hue: hueStart, saturation: saturationStart, brightness: brightness)
-        let endColor = Color(hue: hueEnd, saturation: saturationEnd, brightness: brightness)
-
+        // Nearby hues keep the middle of the gradient saturated.
+        let hues: [Double] = [0.47, 0.54, 0.59, 0.64, 0.72, 0.91, 0.045, 0.40]
+        let hue = hues[Int(Array(digest).first ?? 0) % hues.count]
         return LinearGradient(
-            colors: [startColor, endColor],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
+            colors: [Color(hue: hue, saturation: 0.53, brightness: 0.80),
+                     Color(hue: hue + 0.048, saturation: 0.76, brightness: 0.49)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
         )
     }
 }

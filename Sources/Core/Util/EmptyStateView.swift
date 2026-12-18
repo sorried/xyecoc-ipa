@@ -13,17 +13,10 @@ struct EmptyStateView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(Color.accentColor.opacity(0.12))
-                    .frame(width: 92, height: 92)
-                Image(systemName: icon)
-                    .resizable().scaledToFit()
-                    .frame(width: 40, height: 40)
-                    .foregroundStyle(Color.accentColor)
-            }
+            MailEmblem(symbol: icon, size: 72)
+                .padding(.bottom, 8)
             Text(title)
-                .font(.headline)
+                .font(.title3.bold())
                 .multilineTextAlignment(.center)
             if let subtitle {
                 Text(subtitle)
@@ -38,12 +31,9 @@ struct EmptyStateView: View {
                 } label: {
                     Label(actionTitle, systemImage: actionSystemImage)
                         .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18).padding(.vertical, 10)
-                        .background(Color.accentColor.opacity(0.15))
-                        .foregroundStyle(Color.accentColor)
-                        .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .mailPrimaryButton()
+                .controlSize(.large)
             }
         }
         .padding(28)

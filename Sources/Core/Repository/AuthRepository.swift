@@ -30,9 +30,14 @@ final class AuthRepository {
             data: .object(["email": .string(email), "password": .string(password)])
         )
         let response = await api.request(payload)
-        if response.isSuccess(), let token = response.extractToken(), !token.isEmpty {
-            _ = keychain.upsertAccount(email: email, token: token)
-            keychain.setActiveEmail(email)
+        guard !Task.isCancelled else { return .failure("Вход отменён") }
+        guard response.isSuccess() else { return response }
+        guard let token = response.extractToken(), !token.isEmpty else {
+            return .failure("Сервер не вернул токен входа")
+        }
+        guard keychain.upsertAccount(email: email, token: token),
+              keychain.setActiveEmail(email) else {
+            return .failure("Не удалось сохранить аккаунт. Проверьте лимит почтовых ящиков.")
         }
         return response
     }
@@ -68,24 +73,23 @@ final class AuthRepository {
 
     // MARK: - account/2fa-check (login-time verification)
 
-    func verify2fa(email: String, password: String, secret: String, code: String) async -> ApiResponse {
+    func verify2fa(email: String, password: String, code: String) async -> ApiResponse {
         let payload = RequestPayload(
             service: "account",
             action: "2fa-check",
             data: .object([
                 "email": .string(email),
                 "password": .string(password),
-                "secret": .string(secret),
+                // Existing accounts use the web client's placeholder, not a setup secret.
+                "secret": .string("n/a"),
                 "code": .string(code),
                 "remove_auth": .bool(false)
             ])
         )
         let response = await api.request(payload)
-        if response.isSuccess(), let token = response.extractToken(), !token.isEmpty {
-            _ = keychain.upsertAccount(email: email, token: token)
-            keychain.setActiveEmail(email)
-        }
-        return response
+        guard response.isSuccess() else { return response }
+        // 2fa-check confirms the code. Only authorization issues the session.
+        return await login(email: email, password: password)
     }
 
     // MARK: - account/forgot-password
@@ -112,8 +116,10 @@ final class AuthRepository {
             data: .object(["token": .string(expiredToken)])
         )
         let response = await api.request(payload)
-        if response.isSuccess(), let token = response.extractToken(), !token.isEmpty {
-            keychain.updateActiveToken(token)
+        guard response.isSuccess() else { return response }
+        guard let token = response.extractToken(), !token.isEmpty,
+              keychain.replaceActiveToken(expiredToken, with: token) else {
+            return .failure("Не удалось обновить сессию")
         }
         return response
     }

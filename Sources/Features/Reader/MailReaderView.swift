@@ -11,6 +11,7 @@ struct MailReaderView: View {
     @FocusState private var isReplyFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @State private var showRecipients = false
     @State private var showFolderPicker = false
     @State private var composeSeed: ComposeSeed?
     @State private var shareItems: [Any]? = nil
@@ -34,11 +35,11 @@ struct MailReaderView: View {
     }
 
     private var hasPrev: Bool {
-        guard let idx = siblingIds.firstIndex(of: currentMailId) else { return false }
+        guard !vm.isQuickReplying, let idx = siblingIds.firstIndex(of: currentMailId) else { return false }
         return idx > 0
     }
     private var hasNext: Bool {
-        guard let idx = siblingIds.firstIndex(of: currentMailId) else { return false }
+        guard !vm.isQuickReplying, let idx = siblingIds.firstIndex(of: currentMailId) else { return false }
         return idx < siblingIds.count - 1
     }
 
@@ -55,22 +56,24 @@ struct MailReaderView: View {
                                 otpBanner(code)
                             }
                             ReaderWebView(html: styledHTML,
-                                          isDark: colorScheme == .dark,
-                                          dynamicHeight: $webViewHeight,
-                                          blockRemoteImages: blockRemoteImages)
+                                          dynamicHeight: $webViewHeight)
+                                .id(currentMailId)
                                 .frame(height: max(webViewHeight, 150))
                             attachmentsBar(mail)
                         }
                     }
                     .scrollDismissesKeyboard(.interactively)
 
-                    Divider()
-
-                    actionBar
-
-                    Divider()
-
-                    quickReplyBar
+                    VStack(spacing: 0) {
+                        if !isReplyFocused {
+                            actionBar
+                            Divider().padding(.horizontal, 16)
+                        }
+                        quickReplyBar
+                    }
+                    .mailControlBar()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 }
                 .offset(x: dragOffset)
                 .gesture(swipeGesture)
@@ -87,9 +90,25 @@ struct MailReaderView: View {
                     subtitle: "Возможно, оно было удалено или перемещено")
             }
         }
-        .navigationTitle(vm.details?.getDisplaySubjectSafe() ?? "Письмо")
+        .background { MailBackdrop() }
+        .navigationTitle("Письмо")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let index = siblingIds.firstIndex(of: currentMailId), siblingIds.count > 1 {
+                ToolbarItem(placement: .principal) {
+                    Text("\(index + 1) из \(siblingIds.count)")
+                        .font(.subheadline.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button(action: navigatePrev) { Image(systemName: "chevron.up") }
+                        .disabled(!hasPrev)
+                        .accessibilityLabel("Предыдущее письмо")
+                    Button(action: navigateNext) { Image(systemName: "chevron.down") }
+                        .disabled(!hasNext)
+                        .accessibilityLabel("Следующее письмо")
+                }
+            }
             ToolbarItem(placement: .navigationBarTrailing) { moreMenu }
         }
         .sheet(isPresented: $showFolderPicker) { folderPicker }
@@ -128,6 +147,9 @@ struct MailReaderView: View {
         }
         .task { await vm.load(mailId: currentMailId) }
         .onChange(of: currentMailId) { newId in
+            otpCopied = false
+            showRecipients = false
+            isReplyFocused = false
             webViewHeight = 300
             Task { await vm.load(mailId: newId) }
         }
@@ -151,20 +173,20 @@ struct MailReaderView: View {
 
     private var actionBar: some View {
         HStack(spacing: 0) {
-            actionButton(icon: "arrowshape.turn.up.left.fill", label: "Ответить") {
+            actionButton(icon: "arrowshape.turn.up.left", label: "Ответить") {
                 composeSeed = replySeed()
             }
-            actionButton(icon: "arrowshape.turn.up.right.fill", label: "Переслать") {
+            actionButton(icon: "arrowshape.turn.up.right", label: "Переслать") {
                 composeSeed = forwardSeed()
             }
             actionButton(icon: "star", label: "Важное") {
                 Task { await vm.markImportant() }
             }
-            actionButton(icon: "folder.fill", label: "Папка") {
+            actionButton(icon: "folder", label: "Папка") {
                 showFolderPicker = true
             }
-            actionButton(icon: "trash.fill", label: "Удалить") {
-                Task { await vm.deleteCurrent(); dismiss() }
+            actionButton(icon: "trash", label: "Удалить") {
+                Task { if await vm.deleteCurrent() { dismiss() } }
             }
         }
         .padding(.vertical, 4)
@@ -175,12 +197,12 @@ struct MailReaderView: View {
             Haptics.light()
             action()
         } label: {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.body)
-                Text(label).font(.caption2)
-            }
-            .frame(maxWidth: .infinity)
-            .foregroundStyle(Color.accentColor)
+            Image(systemName: icon)
+                .font(.body.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+                .foregroundStyle(icon == "trash" ? Color.red : Color.primary)
+                .accessibilityLabel(label)
         }
         .buttonStyle(.plain)
     }
@@ -204,13 +226,13 @@ struct MailReaderView: View {
     }
 
     private func navigateNext() {
-        guard let idx = siblingIds.firstIndex(of: currentMailId), idx < siblingIds.count - 1 else { return }
+        guard !vm.isQuickReplying, let idx = siblingIds.firstIndex(of: currentMailId), idx < siblingIds.count - 1 else { return }
         Haptics.light()
         currentMailId = siblingIds[idx + 1]
     }
 
     private func navigatePrev() {
-        guard let idx = siblingIds.firstIndex(of: currentMailId), idx > 0 else { return }
+        guard !vm.isQuickReplying, let idx = siblingIds.firstIndex(of: currentMailId), idx > 0 else { return }
         Haptics.light()
         currentMailId = siblingIds[idx - 1]
     }
@@ -220,10 +242,10 @@ struct MailReaderView: View {
             TextField("Быстрый ответ…", text: $vm.quickReplyText, axis: .vertical)
                 .lineLimit(1...4)
                 .focused($isReplyFocused)
+                .disabled(vm.isQuickReplying)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Color(.secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .submitLabel(.done)
 
             Button {
                 Task {
@@ -252,12 +274,13 @@ struct MailReaderView: View {
                     }
                 }
             }
+            .accessibilityLabel("Отправить быстрый ответ")
             .disabled(vm.quickReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isQuickReplying)
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(.systemBackground))
+        .padding(.trailing, 10)
+        .padding(.leading, 4)
+        .padding(.vertical, 9)
     }
 
     private var moreMenu: some View {
@@ -341,29 +364,56 @@ struct MailReaderView: View {
     }
 
     private func headerCard(_ mail: MailDetails) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 18) {
             Text(mail.getDisplaySubjectSafe())
-                .font(.title3).fontWeight(.bold)
-            HStack(spacing: 12) {
-                AvatarView(
-                    email: mail.fromEmail ?? mail.sender ?? "",
-                    displayName: mail.getDisplayNameSafe(),
-                    size: 44
-                )
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(mail.getDisplayNameSafe()).fontWeight(.semibold)
-                    Text(mail.fromEmail ?? "").font(.caption).foregroundStyle(.secondary)
-                    Text("Кому: \(mail.to ?? "")").font(.caption).foregroundStyle(.secondary)
+                .font(.title2.bold())
+                .tracking(-0.4)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Button {
+                showRecipients.toggle()
+            } label: {
+                HStack(spacing: 12) {
+                    AvatarView(email: mail.fromEmail ?? mail.sender ?? "",
+                               displayName: mail.getDisplayNameSafe(), size: 44)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(mail.getDisplayNameSafe())
+                                .font(.headline)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text(DateUtils.formatDateRelative(mail.createdAt))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .layoutPriority(1)
+                        }
+                        Text(mail.fromEmail ?? mail.sender ?? "")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(showRecipients ? nil : 1)
+                            .truncationMode(.middle)
+                    }
+                    Image(systemName: showRecipients ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Text(DateUtils.formatDate(mail.createdAt))
-                    .font(.caption).foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(showRecipients ? "Скрыть подробности" : "Показать подробности")
+            if showRecipients {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Кому: \(mail.to ?? "")")
+                    Text(DateUtils.formatDate(mail.createdAt))
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
             }
         }
-        .padding()
-        .background(.thinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .padding([.horizontal, .top])
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
     }
 
     @ViewBuilder
@@ -568,13 +618,15 @@ struct MailReaderView: View {
     private var styledHTML: String {
         let dark = colorScheme == .dark
         let textColor = dark ? "#E0E0E0" : "#212121"
-        let bgColor = dark ? "#121212" : "#FFFFFF"
+        let bgColor = dark ? "#0B1016" : "#F3F6F9"
         let linkColor = dark ? "#8AB4F8" : "#1A73E8"
         return """
         <!DOCTYPE html><html><head>\
+        <meta http-equiv="Content-Security-Policy" content="\(MailContentPolicy.contentSecurityPolicy(blockRemoteImages: blockRemoteImages))">\
+        <meta name="referrer" content="no-referrer">\
         <meta name="viewport" content="width=device-width, initial-scale=1.0">\
         <style>\
-        html, body { margin: 0; padding: 16px; background-color: \(bgColor); color: \(textColor); \
+        html { margin: 0; padding: 0; } body { margin: 0; padding: 20px; background-color: \(bgColor); color: \(textColor); \
         font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: \(mailFontSize.points)px; line-height: 1.6; \
         word-break: break-word; }\
         img { max-width: 100% !important; height: auto !important; border-radius: 8px; }\
@@ -588,33 +640,17 @@ struct MailReaderView: View {
 
 struct ReaderWebView: UIViewRepresentable {
     let html: String
-    let isDark: Bool
     @Binding var dynamicHeight: CGFloat
-    var blockRemoteImages: Bool = false
-
-    static let ruleListIdentifier = "block-remote-images"
-
-    /// Content-blocker rules: block every remote image except the ones
-    /// served by the service CDN, where legitimate mail images live.
-    static func contentRulesJSON() -> String {
-        return """
-        [{
-            "trigger": { "url-filter": ".*", "resource-type": ["image"] },
-            "action": { "type": "block" }
-        },
-        {
-            "trigger": { "url-filter": ".*cdn\\\\.xyecoc\\\\.com.*", "resource-type": ["image"] },
-            "action": { "type": "ignore-previous-rules" }
-        }]
-        """
-    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.allowsLinkPreview = false
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
@@ -628,45 +664,8 @@ struct ReaderWebView: UIViewRepresentable {
         guard context.coordinator.loadedHTML != html else { return }
         context.coordinator.loadedHTML = html
 
-        let baseURL = URL(string: "https://cdn.xyecoc.com")
-        let load: () -> Void = { webView.loadHTMLString(self.html, baseURL: baseURL) }
-
-        if let token = KeychainManager.shared.getToken(), !token.isEmpty,
-           let cookie = HTTPCookie(properties: [
-                .domain: ".xyecoc.com", .path: "/",
-                .name: "authorization", .value: token
-           ]) {
-            webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) {
-                self.applyContentRules(to: webView, completion: load)
-            }
-        } else {
-            applyContentRules(to: webView, completion: load)
-        }
-    }
-
-    /// Installs (or removes) the image-blocking rule list before the body is
-    /// loaded. When the setting is off, previously installed rules are
-    /// removed so images load normally. WKContentRuleListStore caches the
-    /// compiled rules on disk per identifier, so re-compiling on each open
-    /// costs virtually nothing.
-    private func applyContentRules(to webView: WKWebView, completion: @escaping () -> Void) {
-        guard blockRemoteImages else {
-            webView.configuration.userContentController.removeAllContentRuleLists()
-            completion()
-            return
-        }
-
-        WKContentRuleListStore.default()?
-            .compileContentRuleList(
-                forIdentifier: Self.ruleListIdentifier,
-                encodedContentRuleList: Self.contentRulesJSON()) { list, _ in
-                DispatchQueue.main.async {
-                    if let list {
-                        webView.configuration.userContentController.add(list)
-                    }
-                    completion()
-                }
-            }
+        // Never install mailbox credentials in the renderer.
+        webView.loadHTMLString(html, baseURL: URL(string: "https://cdn.xyecoc.com/"))
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
@@ -690,13 +689,21 @@ struct ReaderWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if navigationAction.navigationType == .linkActivated,
-               let url = navigationAction.request.url {
-                UIApplication.shared.open(url)
+            guard let url = navigationAction.request.url else {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(.allow)
+            if navigationAction.navigationType == .other,
+               navigationAction.targetFrame?.isMainFrame == true,
+               url.absoluteString == "about:blank" || url.absoluteString == "https://cdn.xyecoc.com/" {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
+            if navigationAction.navigationType == .linkActivated,
+               MailContentPolicy.allowsExternalLink(url) {
+                UIApplication.shared.open(url)
+            }
         }
     }
 }
